@@ -95,6 +95,7 @@ var eventCandidates = map[string]eventCandidate{
 	"cursor":   {flags: []string{"--output-format", "stream-json"}},
 	"codex":    {flags: []string{"--json"}},
 	"opencode": {flags: []string{"--format", "json"}},
+	"agy":      {flags: []string{"--output-format", "stream-json"}}, // P2.M2.T1.S3: FR-S1's plain form (agy has no partial-message switch)
 }
 
 // verifyEventFlags returns name's candidate flags, env-overridable per provider via
@@ -502,14 +503,15 @@ func emitRecordingTemplate(t *testing.T, name string, flags []string, cap, errCa
 }
 
 // TestEventStreamVerify is the gated entry point: one subtest per candidate provider (registry
-// preference order via providerNames; agy EXCLUDED, mirroring realagent's experimental-CLI
-// exclusion), each runnable individually via -run TestEventStreamVerify/<name>.
+// preference order via providerNames, plus agy — P2.M2.T1.S3 extended the EVENT-VERIFY subtests
+// only to include agy; realagent's agy exclusion in realagent_test.go stands), each runnable
+// individually via -run TestEventStreamVerify/<name>.
 func TestEventStreamVerify(t *testing.T) {
 	if os.Getenv("STAGECOACH_RUN_REAL") != "1" {
 		t.Skip("skipping event-stream verification; set STAGECOACH_RUN_REAL=1 and build with -tags integration_real (the runbook is this file's header comment)")
 	}
 
-	for _, name := range providerNames {
+	for _, name := range append(providerNames, "agy") { // S3: event-verify only; providerNames (realagent) untouched
 		if _, ok := eventCandidates[name]; !ok {
 			continue // providerNames may drift ahead of the candidate table
 		}

@@ -372,7 +372,7 @@
                   "type": "Subtask",
                   "id": "P2.M2.T1.S3",
                   "title": "claude / cursor / agy (--output-format stream-json family) verification + disposition",
-                  "status": "Ready",
+                  "status": "Implementing",
                   "story_points": 2,
                   "dependencies": [
                     "P2.M2.T1.S1"
@@ -392,7 +392,7 @@
                   "type": "Subtask",
                   "id": "P2.M2.T1.S4",
                   "title": "codex (--json) verification + heartbeat judgment",
-                  "status": "Researching",
+                  "status": "Ready",
                   "story_points": 1,
                   "dependencies": [
                     "P2.M2.T1.S1"
