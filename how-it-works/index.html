@@ -21,7 +21,7 @@
       
       
       <link rel="icon" href="../assets/favicon.svg">
-      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.7.7">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
     
     
       
@@ -29,10 +29,10 @@
       
     
     
-      <link rel="stylesheet" href="../assets/stylesheets/main.ec1eaa64.min.css">
+      <link rel="stylesheet" href="../assets/stylesheets/main.57a0d79d.min.css">
       
         
-        <link rel="stylesheet" href="../assets/stylesheets/palette.ab4e12ef.min.css">
+        <link rel="stylesheet" href="../assets/stylesheets/palette.fb2fffe2.min.css">
       
       
 
@@ -1641,12 +1641,14 @@ need hook mode just to get <code>pre-commit</code>, <code>commit-msg</code>, or 
 commit. Hooks run in git's documented order around every commit produced by the plumbing path:
 <code>pre-commit</code> → <code>prepare-commit-msg</code> → <code>commit-msg</code> before the commit object is created, and <code>post-commit</code>
 after it is published.</p>
-<p>The snapshot freeze still holds: <code>pre-commit</code> runs against a throwaway index primed from the frozen
-<code>write-tree</code> snapshot, never the live index — so files you stage <em>while</em> the hook runs are never swept
-into the in-flight commit (the core stage-while-generating guarantee). A <code>pre-commit</code> may modify paths
+<p><code>pre-commit</code> runs in a temporary checkout of the frozen <code>write-tree</code> snapshot with its own index.
+Git discovers that index from the checkout, not from <code>GIT_INDEX_FILE</code> or <code>GIT_DIR</code> overrides that
+would also affect unrelated repositories (for example, when <code>npm ci</code> checks out a Git dependency).
+Files you stage <em>while</em> the hook runs are never swept into the in-flight commit. A <code>pre-commit</code> may modify paths
 already in the snapshot (a formatter re-staging its output) and stagecoach includes those fixes, exactly
 like <code>git commit</code>; a <code>pre-commit</code> that stages a brand-new path aborts the run (it would sweep in
-concurrent work). After the commit lands, stagecoach <strong>reconciles the live index</strong> for exactly those
+concurrent work). Stagecoach applies formatter edits back to the working files as a patch, aborting
+rather than overwriting conflicting local edits. After the commit lands, stagecoach <strong>reconciles the live index</strong> for exactly those
 mutated snapshot paths to the committed tree, so <code>git status</code> is clean and the index holds the
 formatter's output (not the pre-hook blob) — matching <code>git commit</code>. The reconcile is surgical: it
 updates only the paths the hook changed, so any files you staged <em>while</em> generating stay staged
@@ -1740,10 +1742,10 @@ warning but cannot undo an already-landed commit (git itself disregards it).</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.top", "navigation.tracking", "toc.follow", "search.suggest", "search.highlight", "search.share", "content.code.copy", "content.code.annotate"], "search": "../assets/javascripts/workers/search.2c215733.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "..", "features": ["navigation.top", "navigation.tracking", "toc.follow", "search.suggest", "search.highlight", "search.share", "content.code.copy", "content.code.annotate"], "search": "../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
     
     
-      <script src="../assets/javascripts/bundle.d7400e89.min.js"></script>
+      <script src="../assets/javascripts/bundle.a5f9d56c.min.js"></script>
       
     
   </body>
