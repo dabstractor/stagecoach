@@ -147,6 +147,39 @@ func builtinPi() Manifest {
 // COVERED via two mechanisms: --tools "" disables ALL built-in tools (MCP surfaces as tools), and
 // --setting-sources "" blocks the settings files where MCP servers, skills, and extensions are
 // configured. Both are in bare_flags. No per-surface gap.
+//
+// EVENT-STREAM (§9.30 FR-S1/FR-S2) — NOT VERIFIED 2026-10-20 (claude 2.1.198→2.1.329, auto-updated
+// between runs): FAILED-RUN on this machine — the CLI streams and authenticates, but no real
+// generation is possible (credit balance too low; see (c)). Evidence:
+// plan/022_856008a8cbb5/P2M2T1S3/research/{streamjson,claude}_capture_2026-10-20.log (first runs)
+// + claude_authretry_capture_2026-10-20.log (auth-mapped re-run). Harness P2.M2.T1.S1,
+// TestEventStreamVerify/claude:
+//
+//	(a) FLAG FINDING (2.1.198): `-p --output-format stream-json` REQUIRES `--verbose` — the bare
+//	    FR-S1 form exits 1 with "Error: When using --print, --output-format=stream-json requires
+//	    --verbose" before any stream byte. Any retry MUST include --verbose.
+//	(b) MECHANICS PROVEN, TWICE: with --verbose the mode streams progressively (4 lines: system/
+//	    init → system/status{requesting} → assistant → result; first @340ms/@1.17s, exit @843ms/
+//	    @2.07s; spans 502ms/898ms ≥ 500ms; no exit-burst). The captured failing result shape:
+//	    {"type":"result","subtype":"success","is_error":true,…,"result":"<text>"} — subtype stays
+//	    "success" even on failure, so a future extractor must key on is_error (the S3 PRP's
+//	    candidate branch — validated by capture).
+//	(c) FAILED-RUN (the dispositive fact): (i) without an auth mapping the run ends in-stream with
+//	    "Not logged in · Please run /login" (assistant "error":"authentication_failed" + result
+//	    {is_error:true}, apiKeySource:"none", exit 1); (ii) mapping
+//	    ANTHROPIC_API_KEY=$CLAUDE_API_KEY (a valid sk-ant-… key the CLI accepts —
+//	    apiKeySource:"ANTHROPIC_API_KEY", served_by_anthropic:true) authenticates BUT both happy
+//	    and error probes return result{is_error:true, api_error_status:400,
+//	    api_error_type:"invalid_request_error", result:"Credit balance is too low",
+//	    terminal_reason:"api_error", output_tokens:0, exit 1}. FR-S2's proof (ii) needs a REAL
+//	    assistant message; an auth/credit shell cannot produce one, and the error probe captured
+//	    the credit failure, not a model-level error path.
+//	RETRY CONDITIONS: an account that can actually generate (top up the CLAUDE_API_KEY account,
+//	    or claude.ai login — note ANTHROPIC_API_KEY takes precedence over the login per stderr,
+//	    disabling claude.ai connectors), then re-run the harness with
+//	    STAGECOACH_VERIFY_EVENT_FLAGS_CLAUDE='--output-format stream-json --include-partial-messages
+//	    --verbose'. No EventStream, no extractor, no ledger entry until all three proofs pass on a
+//	    real generation.
 func builtinClaude() Manifest {
 	return Manifest{
 		Name:             "claude",
@@ -246,6 +279,32 @@ func builtinClaude() Manifest {
 // (bare_flags) is the read-only, never-ask CONSTRAINT (mutation safety, §12.7.1) — it is NOT a chrome
 // substitute. Chrome MAY load; the call stays read-only and never-mutate. Documented LIMITATION
 // (FR-C4), not an assumption. Re-check at the next agy --help re-verification.
+//
+// EVENT-STREAM (§9.30 FR-S1/FR-S2) — VERIFIED 2026-10-20 (agy 1.4.3), harness P2.M2.T1.S1
+// (`STAGECOACH_RUN_REAL=1 go test -tags integration_real ./internal/generate/ -run
+// TestEventStreamVerify/agy -v`; full evidence:
+// plan/022_856008a8cbb5/P2M2T1S3/research/agy_capture_2026-10-20.log):
+//
+//	(i)   PROGRESSIVE: 5 lines over 19.590s (first @2.530s, exit @22.121s; max gap 19.179s,
+//	      1 gap >1s) — no exit-burst. HEARTBEAT/SPARSE JUDGMENT: SPARSE — init + step_update
+//	      lifecycle arrive @~2.5s, then ~19.2s of SILENCE while the model generates (agy buffers
+//	      server-side; the whole response text arrives in ONE text_delta at completion; there is
+//	      NO partial-message switch to densify — FR-S1 plain form), then the delta/DONE/result
+//	      burst @21.7–21.8s. Liveness proven (early init, completion burst); idle clocks must
+//	      tolerate ≥20s silence (a 60s clock is fine; sub-second is NOT).
+//	(ii)  TERMINAL EVENT (verbatim): {"event":"result","result":{"conversation_id":"…",
+//	      "status":"SUCCESS","response":"stagecoach-event-verify\n","duration_seconds":19.23,
+//	      "num_turns":1,"usage":{…}}} — Message = response (trimmed). step_update text_delta
+//	      lines are delta-only, never accumulated.
+//	(iii) ERROR (forced invalid model): exit=1 (EVIDENCE — never asserted); error event
+//	      (verbatim): {"event":"result","result":{"conversation_id":"","status":"ERROR",
+//	      "response":"","error":"invalid model selection (--model …): … Available models: …"}}
+//	      (same text echoed on stderr). In-stream; EventErrorHint surfaces it.
+//	model override: STAGECOACH_REAL_MODEL_AGY="Gemini 3.8 Flash (Low)" — the manifest default
+//	      label "Gemini 3.5 Flash (Low)" is NOT a valid model on this machine's agy 1.4.3 (its
+//	      own error lists the valid labels). Refreshing DefaultModel is a separate task, NOT
+//	      this one; recorded here so no one reads the default as verified.
+//	extractor: internal/provider/events_agy.go (stateless; registered via init).
 func builtinAgy() Manifest {
 	return Manifest{
 		Name:              "agy",
@@ -274,7 +333,12 @@ func builtinAgy() Manifest {
 		TooledRepoDirFlag: strPtr("--add-dir"),
 		Output:            strPtr("raw"),
 		StripCodeFence:    boolPtr(true),
-		Experimental:      boolPtr(true), // §12.5.1.1 item 4 (stager) is now VERIFIED; kept experimental pending a full --help re-verification pass.
+		// EVENT-STREAM (§9.30 FR-S1/FR-S2) — VERIFIED 2026-10-20 via the S1 harness (agy 1.4.3);
+		// extractor: events_agy.go. Progressive but SPARSE (init early, completion burst — see the ctor
+		// doc comment record); terminal = result{status:"SUCCESS"}; errors in-stream (FR-S3). NO -p
+		// (Gotcha 7): PrintFlag stays NON-NIL empty — these tokens alone switch the mode.
+		EventStream:  []string{"--output-format", "stream-json"},
+		Experimental: boolPtr(true), // §12.5.1.1 item 4 (stager) is now VERIFIED; kept experimental pending a full --help re-verification pass.
 		// Subcommand, PromptFlag, JsonField, RetryInstruction, Env, ReasoningLevels: nil (absent).
 	}
 }
@@ -421,6 +485,19 @@ func builtinCodex() Manifest {
 // exposes NO per-surface chrome-disable switch. --mode ask + --trust (bare_flags) are the read-only
 // Q&A CONSTRAINT (mutation safety, §12.7.1), NOT chrome. Chrome MAY load; the call stays read-only.
 // Documented LIMITATION (FR-C4).
+//
+// EVENT-STREAM (§9.30 FR-S1/FR-S2) — NOT VERIFIED 2026-10-20 (agent 2026.08.04-aaa8809):
+// UNAUTHENTICATED on this machine. What was run (harness P2.M2.T1.S1, TestEventStreamVerify/cursor;
+// evidence: plan/022_856008a8cbb5/P2M2T1S3/research/streamjson_capture_2026-10-20.log):
+// STAGECOACH_VERIFY_EVENT_FLAGS_CURSOR='--output-format stream-json --stream-partial-output'
+// (FR-S1's full form). The happy probe produced ZERO stdout lines and exited 1 at 572ms with
+// stderr "Error: Authentication required. Please run 'agent login' first, or set CURSOR_API_KEY
+// environment variable." — nothing to prove (i)/(ii)/(iii) on. `agent models` from the same shell
+// confirms (auth required; findings.md §cursor noted the same condition in July 2026). No model
+// override was applicable (realDefaults.cursor is "" — per-account default; auth comes first).
+// RETRY CONDITIONS: authenticate (`agent login`, or CURSOR_API_KEY/CURSOR_AUTH_TOKEN) with a
+// usable per-account model, then re-run the harness with the full FR-S1 form. No EventStream, no
+// extractor, no ledger entry.
 func builtinCursor() Manifest {
 	return Manifest{
 		Name:              "cursor",

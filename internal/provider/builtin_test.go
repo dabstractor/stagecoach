@@ -144,6 +144,7 @@ tooled_flags = [
 tooled_repo_dir_flag = "--add-dir"
 output = "raw"
 strip_code_fence = true
+event_stream = ["--output-format", "stream-json"]   # FR-S2 VERIFIED 2026-10-20 (harness TestEventStreamVerify/agy; sparse stream, extractor events_agy.go, NO -p)
 experimental = true
 `
 
@@ -693,7 +694,8 @@ func TestBuiltinManifests_RenderedCommand_Agy(t *testing.T) {
 	want := []string{
 		"agy", "--model", "Gemini 3.5 Flash (Low)", // label passed as ONE argv element — spaces are safe (no shell)
 		"--mode", "plan", // read-only (v1.1.0 has NO --approval-mode; plan = read-only). Verified 2026-07-08.
-		// NO print_flag: agy reads stdin; a bare -p is value-taking and breaks delivery (verified 2026-07-08).
+		"--output-format", "stream-json", // EVENT-STREAM (FR-S2) VERIFIED 2026-10-20 — extractor events_agy.go. NO -p: a bare -p is value-taking and breaks stdin delivery.
+		// NO print_flag: agy reads stdin; the EventStream tokens alone switch the mode (verified 2026-07-08).
 		// stdin delivery: "<sys>\n\n<user payload>" piped to stdin (NOT in argv). No sys/provider flag.
 	}
 	if !reflect.DeepEqual(argv, want) {

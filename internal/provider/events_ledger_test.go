@@ -29,6 +29,8 @@ import (
 var eventStreamLedger = map[string]string{
 	// P2.M2.T1.S2: pi VERIFIED 2026-10-20 (harness TestEventStreamVerify/pi; record in builtinPi's doc comment).
 	"pi": "2026-10-20",
+	// P2.M2.T1.S3: agy VERIFIED 2026-10-20 (harness TestEventStreamVerify/agy; record in builtinAgy's doc comment).
+	"agy": "2026-10-20",
 }
 
 // TestEventStreamLedger is the FR-S2 population guard: every built-in declaring event_stream must

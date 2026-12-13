@@ -117,6 +117,17 @@ strip_code_fence = true          # strip one layer of ``` / ~~~ if the agent wra
 # --- experimental ---
 experimental = true              # ships experimental (§12.5.1.1; only item 4 — tooled/stager flags — remains open).
 
+# --- event stream (§9.30 FR-S1–FR-S3) ---
+event_stream = ["--output-format", "stream-json"]   # VERIFIED 2026-10-20 via stagecoach's S1 harness (agy 1.4.3):
+#                                                    # progressive but SPARSE (5 lines/19.59s span; init @2.5s,
+#                                                    # then ~19.2s silence — agy buffers generation server-side,
+#                                                    # no partial switch — then the delta/DONE/result burst).
+#                                                    # Terminal = result{status:"SUCCESS"} (Message = response);
+#                                                    # errors in-stream as result{status:"ERROR", error:…}
+#                                                    # (invalid-model probe exited 1 — evidence, never asserted).
+#                                                    # Extractor: events_agy.go. NO -p: a bare -p is value-taking
+#                                                    # and breaks agy's stdin delivery — tokens alone switch mode.
+
 # --- absent fields (PRD §12.1) ---
 # subcommand, prompt_flag, default_provider, json_field, retry_instruction,
 # and [env] are NOT set for agy and therefore omitted above.
