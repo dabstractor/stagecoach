@@ -84,7 +84,7 @@ func RunCommitHooks(ctx context.Context, g git.Git, cfg config.Config, snapshotT
 	}
 
 	// (b) PRE-COMMIT — skip if --no-verify (FR-V5) or --dry-run (FR-V8a).
-	if !(cfg.NoVerify || opts.DryRun) {
+	if !cfg.NoVerify && !opts.DryRun {
 		finalTree, err = runPreCommitScoped(ctx, g, cfg, opts, hooksDir, gitDir, workTree,
 			snapshotTree, parentSHA, msg)
 		if err != nil {
@@ -107,7 +107,7 @@ func RunCommitHooks(ctx context.Context, g git.Git, cfg config.Config, snapshotT
 		return "", "", fmt.Errorf("hooks: create message file: %w", err)
 	}
 	msgPath := msgFile.Name()
-	defer os.Remove(msgPath)
+	defer func() { _ = os.Remove(msgPath) }()
 	// git parity (strbuf_complete_line): git's COMMIT_EDITMSG always ends with \n so an append-style
 	// prepare-commit-msg/commit-msg hook (e.g. `echo "Signed-off-by: ..." >> "$1"`) starts on a new
 	// line, not concatenated onto the subject. Add a trailing \n if the message lacks one. The
@@ -116,21 +116,23 @@ func RunCommitHooks(ctx context.Context, g git.Git, cfg config.Config, snapshotT
 		finalMsg += "\n"
 	}
 	if _, werr := msgFile.WriteString(finalMsg); werr != nil {
-		msgFile.Close()
+		_ = msgFile.Close()
 		return "", "", fmt.Errorf("hooks: write message file: %w", werr)
 	}
-	msgFile.Close()
+	if err := msgFile.Close(); err != nil {
+		return "", "", fmt.Errorf("hooks: close message file: %w", err)
+	}
 
 	// (c) PREPARE-COMMIT-MSG — ALWAYS runs (NoVerify + DryRun do NOT gate it; FR-V1/FR-V8a). Skipped if
 	// absent/non-exec OR stagecoach's OWN hook (FR-V4 recursion prevention).
-	if cerr := runPrepareCommitMsg(ctx, cfg, opts, hooksDir, gitDir, workTree, msgPath); cerr != nil {
+	if cerr := runPrepareCommitMsg(ctx, cfg, opts, hooksDir, workTree, msgPath); cerr != nil {
 		return "", "", &generate.RescueError{Kind: generate.ErrRescue, TreeSHA: snapshotTree,
 			ParentSHA: parentSHA, Candidate: finalMsg, Cause: fmt.Errorf("prepare-commit-msg: %w", cerr)}
 	}
 
 	// (d) COMMIT-MSG — skip if --no-verify (FR-V5); RUNS under --dry-run (FR-V8a: lint the would-be msg).
 	if !cfg.NoVerify {
-		if cerr := runCommitMsg(ctx, cfg, opts, hooksDir, gitDir, workTree, msgPath); cerr != nil {
+		if cerr := runCommitMsg(ctx, cfg, opts, hooksDir, workTree, msgPath); cerr != nil {
 			return "", "", &generate.RescueError{Kind: generate.ErrRescue, TreeSHA: snapshotTree,
 				ParentSHA: parentSHA, Candidate: finalMsg, Cause: fmt.Errorf("commit-msg: %w", cerr)}
 		}
@@ -160,19 +162,18 @@ func runPreCommitScoped(ctx context.Context, g git.Git, cfg config.Config, opts 
 	if !hookExecutable(hookPath) {
 		return snapshotTree, nil // absent/non-executable → silent skip (git access(X_OK) parity)
 	}
-	tmpIndex, err := tmpIndexPath(gitDir) // throwaway path ($GIT_DIR + unique name; see tmpIndexPath)
+	// Scope Git by directory, not inherited environment: a hook may itself run
+	// Git in another repository (e.g. npm installing a pinned Git dependency).
+	checkout, err := os.MkdirTemp(gitDir, "stagecoach-hook-*")
 	if err != nil {
-		return "", fmt.Errorf("hooks: create scoped index: %w", err)
+		return "", fmt.Errorf("hooks: create snapshot checkout: %w", err)
 	}
-	defer os.Remove(tmpIndex) // best-effort cleanup
-
-	// Prime the throwaway index from snapshotTree (does NOT touch .git/index).
-	if err := g.ReadTreeInto(ctx, snapshotTree, tmpIndex); err != nil {
-		return "", fmt.Errorf("hooks: prime scoped index: %w", err)
+	defer func() { _ = os.RemoveAll(checkout) }()
+	tmpIndex := filepath.Join(checkout, ".git", "index")
+	if err := prepareCheckout(ctx, g, gitDir, workTree, checkout, snapshotTree); err != nil {
+		return "", rescueErr(snapshotTree, parentSHA, msg, "pre-commit", err)
 	}
-	// run pre-commit (0 args) with GIT_INDEX_FILE=<abs tmpIndex>, GIT_EDITOR=:, GIT_DIR=<gitDir>.
-	exitErr := runHook(ctx, cfg.HookTimeout, hookPath, nil, gitDir, workTree,
-		map[string]string{"GIT_INDEX_FILE": tmpIndex}, opts)
+	exitErr := runHook(ctx, cfg.HookTimeout, hookPath, nil, checkout, opts)
 	if exitErr != nil {
 		return "", rescueErr(snapshotTree, parentSHA, msg, "pre-commit", exitErr) // *RescueError
 	}
@@ -187,6 +188,9 @@ func runPreCommitScoped(ctx context.Context, g git.Git, cfg config.Config, opts 
 	if err := enforceSubset(ctx, g, snapshotTree, postTree); err != nil {
 		return "", err // ErrHookSweptConcurrentWork (non-rescue) or wrapped git error
 	}
+	if err := syncHookEdits(ctx, checkout, workTree, snapshotTree, postTree); err != nil {
+		return "", rescueErr(snapshotTree, parentSHA, msg, "pre-commit", err)
+	}
 	return postTree, nil // permitted mutation → re-tree (git-commit parity)
 }
 
@@ -197,7 +201,7 @@ func runPreCommitScoped(ctx context.Context, g git.Git, cfg config.Config, opts 
 // would exec `stagecoach hook exec` and recurse). Returns the CAUSE error on non-zero/timeout (the
 // caller wraps the full-context *RescueError).
 func runPrepareCommitMsg(ctx context.Context, cfg config.Config, opts HookOpts,
-	hooksDir, gitDir, workTree, msgPath string) error {
+	hooksDir, workTree, msgPath string) error {
 	hookPath := filepath.Join(hooksDir, "prepare-commit-msg")
 	if !hookExecutable(hookPath) {
 		return nil // absent/non-exec → silent skip
@@ -208,22 +212,22 @@ func runPrepareCommitMsg(ctx context.Context, cfg config.Config, opts HookOpts,
 		}
 		return nil
 	}
-	return runHook(ctx, cfg.HookTimeout, hookPath, []string{msgPath}, gitDir, workTree, nil, opts)
+	return runHook(ctx, cfg.HookTimeout, hookPath, []string{msgPath}, workTree, opts)
 }
 
 // runCommitMsg runs commit-msg <msgPath> on the SHARED message file (sees prepare's output). Returns the
 // CAUSE error on non-zero/timeout (the caller wraps the full-context *RescueError).
 func runCommitMsg(ctx context.Context, cfg config.Config, opts HookOpts,
-	hooksDir, gitDir, workTree, msgPath string) error {
+	hooksDir, workTree, msgPath string) error {
 	hookPath := filepath.Join(hooksDir, "commit-msg")
 	if !hookExecutable(hookPath) {
 		return nil
 	}
-	return runHook(ctx, cfg.HookTimeout, hookPath, []string{msgPath}, gitDir, workTree, nil, opts)
+	return runHook(ctx, cfg.HookTimeout, hookPath, []string{msgPath}, workTree, opts)
 }
 
-// RunPostCommit runs post-commit AFTER update-ref succeeds (best-effort). 0 args; the same env MINUS
-// GIT_INDEX_FILE (the commit is done; no scoped index). Its exit code is DISREGARDED (the commit
+// RunPostCommit runs post-commit AFTER update-ref succeeds (best-effort). 0 args, in the original
+// worktree (the commit is done; no scoped index). Its exit code is DISREGARDED (the commit
 // already landed; git itself disregards it — githooks(5): "it cannot affect the outcome of git
 // commit"). Non-zero/timeout ⇒ log a warning at --verbose; NEVER undo; NEVER return an aborting error
 // (the single FR-V7 exception to "failure aborts"). Skipped under opts.DryRun (FR-V8a: no commit
@@ -236,10 +240,6 @@ func RunPostCommit(ctx context.Context, g git.Git, cfg config.Config, opts HookO
 	if err != nil {
 		return nil // best-effort: don't fail the run on a discovery error
 	}
-	gitDir, err := g.GitDir(ctx)
-	if err != nil {
-		return nil
-	}
 	workTree, err := g.TopLevel(ctx)
 	if err != nil {
 		return nil
@@ -248,7 +248,7 @@ func RunPostCommit(ctx context.Context, g git.Git, cfg config.Config, opts HookO
 	if !hookExecutable(hookPath) {
 		return nil
 	}
-	if exitErr := runHook(ctx, cfg.HookTimeout, hookPath, nil, gitDir, workTree, nil, opts); exitErr != nil {
+	if exitErr := runHook(ctx, cfg.HookTimeout, hookPath, nil, workTree, opts); exitErr != nil {
 		if opts.Verbose != nil { // nil-safe
 			opts.Verbose.VerboseWarn(fmt.Sprintf("post-commit hook exited non-zero (commit stands): %v", exitErr))
 		}
@@ -313,14 +313,14 @@ func ReconcileIndex(ctx context.Context, g git.Git, snapshotTree, finalTree stri
 
 // runHook execs a hook script directly via os/exec (NOT via git runWithEnv — hooks are USER SCRIPTS,
 // not git commands; runWithEnv runs the git binary and is a *gitRunner method NOT on the Git
-// interface). §19 permits direct exec with no shell. Env = os.Environ() + GIT_EDITOR=: + GIT_DIR +
-// extraEnv (e.g. GIT_INDEX_FILE for pre-commit). CWD = workTree. stdin = /dev/null (non-interactive;
+// interface). §19 permits direct exec with no shell. Git discovers the repository from workTree;
+// never pin child processes to it via environment variables. stdin = /dev/null (non-interactive;
 // external_deps.md §3 — most hooks don't read stdin, /dev/null avoids hangs). stdout/stderr pass
 // through verbatim (FR-V6 — a noisy hook is the user's hook). ctx is bounded by timeout (cfg.HookTimeout).
 // Returns nil on exit 0, or the causing error (*exec.ExitError on non-zero, context.DeadlineExceeded
 // on timeout) — the caller maps it to *RescueError.
 func runHook(ctx context.Context, timeout time.Duration, hookPath string, args []string,
-	gitDir, workTree string, extraEnv map[string]string, opts HookOpts) error {
+	workTree string, opts HookOpts) error {
 	hctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	name, argv, err := hookInvocation(hookPath, args)
@@ -329,11 +329,7 @@ func runHook(ctx context.Context, timeout time.Duration, hookPath string, args [
 	}
 	cmd := exec.CommandContext(hctx, name, argv...) // []string; NO shell (§19)
 	cmd.Dir = workTree
-	env := append(os.Environ(), "GIT_EDITOR=:", "GIT_DIR="+gitDir)
-	for k, v := range extraEnv {
-		env = append(env, k+"="+v)
-	}
-	cmd.Env = env
+	cmd.Env = append(checkoutEnv(cmd), "GIT_EDITOR=:")
 	cmd.Stdin = strings.NewReader("") // /dev/null equivalent (non-interactive)
 	cmd.Stdout = os.Stdout            // pass-through (FR-V6)
 	cmd.Stderr = os.Stderr
@@ -484,21 +480,4 @@ func stripCommentLines(s, commentChar string) string {
 		b.WriteByte('\n')
 	}
 	return strings.TrimRight(b.String(), "\n")
-}
-
-// tmpIndexPath returns a throwaway path for a scoped index file under $GIT_DIR (gitDir + a unique
-// name). The caller owns the lifecycle (defer os.Remove). Under $GIT_DIR — NOT os.TempDir — because
-// GIT_INDEX_FILE is exported to the hook subprocess, and containerized hooks (docker compose run,
-// devcontainer) mount only the repo + git dir at their host paths: a host-/tmp index is invisible
-// inside the container, so git silently reads an EMPTY index and the hook lints nothing. git's own
-// index lives under $GIT_DIR for the same reason. Still outside the worktree, so the repo stays
-// clean (open_questions §6 intent preserved).
-func tmpIndexPath(gitDir string) (string, error) {
-	f, err := os.CreateTemp(gitDir, "stagecoach-hook-*.idx")
-	if err != nil {
-		return "", err
-	}
-	name := f.Name()
-	f.Close()
-	return name, nil
 }

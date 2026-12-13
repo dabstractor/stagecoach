@@ -665,9 +665,8 @@ func TestRunCommitHooks_PrepareCommitMsg_ArgcIsOne(t *testing.T) {
 // --- 20. containerized-hook contract: git-owned paths handed to hooks live under $GIT_DIR ---
 
 // A hook may exec its checks inside a container (docker compose run, devcontainer) that mounts only
-// the repo and the git dir at their host paths — the wrapper passes the message-file path and
-// GIT_INDEX_FILE straight through, exactly as it would under `git commit`. Under git the paths it
-// sees are git-owned files under $GIT_DIR (.git/COMMIT_EDITMSG, .git/index); a path in the HOST's
+// the working directory and the git dir — the wrapper passes the message-file path through
+// and Git discovers the index from the mounted checkout. A path in the HOST's
 // /tmp is ENOENT inside the container (commit-msg dies) or reads as an empty index (pre-commit
 // silently lints nothing). These tests encode the contract: every path stagecoach hands a hook
 // must exist and be readable at the SAME path inside $GIT_DIR.
@@ -692,10 +691,8 @@ case "$p" in %s/*) exit 0 ;; *) echo "msg file outside git dir: $1" >&2; exit 1 
 	}
 }
 
-// TestRunCommitHooks_ScopedIndexUnderGitDir_ContainerContract asserts the pre-commit contract: the
-// scoped GIT_INDEX_FILE stagecoach exports must point inside $GIT_DIR (readable there), so a
-// containerized hook reading the index it was told about sees the SNAPSHOT's staged entries — not
-// git's empty-index fallback for a missing file.
+// The snapshot index must still live under the mounted Git directory, but
+// must be discoverable without forwarding an index override into a container.
 func TestRunCommitHooks_ScopedIndexUnderGitDir_ContainerContract(t *testing.T) {
 	repo, snapshotTree, parentSHA, g := primeRunnerRepo(t)
 
@@ -704,8 +701,10 @@ func TestRunCommitHooks_ScopedIndexUnderGitDir_ContainerContract(t *testing.T) {
 	// actually contain the snapshot's staged entry (a.go) — proving it is the primed scoped index.
 	// Path normalized backslash→slash before the prefix match (Windows separator skew; see above).
 	installHook(t, repo, "pre-commit", fmt.Sprintf(
-		`p=$(printf '%%s' "$GIT_INDEX_FILE" | tr '\\' '/')
-[ -f "$GIT_INDEX_FILE" ] && [ -r "$GIT_INDEX_FILE" ] || { echo "index unreadable: $GIT_INDEX_FILE" >&2; exit 1; }
+		`set -eu
+[ -z "${GIT_INDEX_FILE+x}${GIT_DIR+x}" ]
+p=$(git rev-parse --path-format=absolute --git-path index | tr '\\' '/')
+[ -f "$p" ] && [ -r "$p" ] || { echo "index unreadable: $p" >&2; exit 1; }
 case "$p" in %s/*) ;; *) echo "index outside git dir: $GIT_INDEX_FILE" >&2; exit 1 ;; esac
 git ls-files --cached -- a.go | grep -q . || { echo "scoped index lost a.go" >&2; exit 1; }`,
 		shellPath(gitDir)))

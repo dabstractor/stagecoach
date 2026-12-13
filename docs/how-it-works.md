@@ -402,12 +402,14 @@ commit. Hooks run in git's documented order around every commit produced by the 
 `pre-commit` → `prepare-commit-msg` → `commit-msg` before the commit object is created, and `post-commit`
 after it is published.
 
-The snapshot freeze still holds: `pre-commit` runs against a throwaway index primed from the frozen
-`write-tree` snapshot, never the live index — so files you stage *while* the hook runs are never swept
-into the in-flight commit (the core stage-while-generating guarantee). A `pre-commit` may modify paths
+`pre-commit` runs in a temporary checkout of the frozen `write-tree` snapshot with its own index.
+Git discovers that index from the checkout, not from `GIT_INDEX_FILE` or `GIT_DIR` overrides that
+would also affect unrelated repositories (for example, when `npm ci` checks out a Git dependency).
+Files you stage *while* the hook runs are never swept into the in-flight commit. A `pre-commit` may modify paths
 already in the snapshot (a formatter re-staging its output) and stagecoach includes those fixes, exactly
 like `git commit`; a `pre-commit` that stages a brand-new path aborts the run (it would sweep in
-concurrent work). After the commit lands, stagecoach **reconciles the live index** for exactly those
+concurrent work). Stagecoach applies formatter edits back to the working files as a patch, aborting
+rather than overwriting conflicting local edits. After the commit lands, stagecoach **reconciles the live index** for exactly those
 mutated snapshot paths to the committed tree, so `git status` is clean and the index holds the
 formatter's output (not the pre-hook blob) — matching `git commit`. The reconcile is surgical: it
 updates only the paths the hook changed, so any files you staged *while* generating stay staged
